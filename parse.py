@@ -6,13 +6,15 @@ from decimal import Decimal, getcontext
 from datetime import datetime
 import json
 import mysql.connector as mysql
-import config
 import sys
-
+import dotenv
 from pymongo import MongoClient
+import os
+
+dotenv.load_dotenv()
 
 #We will use MongoDB to write the new receipt
-client = MongoClient('mongodb://localhost:27017/')
+client = MongoClient(f'mongodb://{os.getenv('SUPERMARKET_MONGO_HOST')}:{os.getenv('SUPERMARKET_MONGO_PORT')}/')
 db = client['sklavenitis']
 
 #Set decimal precision
@@ -24,10 +26,11 @@ item_counts = {}
 
 #Connect to the database
 conn = mysql.connect(
-    host = config.DB_HOST,
-    user = config.DB_USER,
-    password = config.DB_PASSWORD,
-    database = config.DB_NAME,
+    host = os.getenv('SUPERMARKET_MYSQL_HOST'),
+    port = os.getenv('SUPERMARKET_MYSQL_PORT'),
+    user = os.getenv('SUPERMARKET_DB_USER'),
+    password = os.getenv('SUPERMARKET_DB_PASSWORD'),
+    database = os.getenv('SUPERMARKET_DB_NAME'),
     charset="utf8mb4",
     use_unicode=True
 )
@@ -57,18 +60,28 @@ def update_count(item: Item):
 
 #===================================================================================
 
+def translated_key(key, lang="en"):
+    data = {
+        'description': {'gr': 'Περιγραφή Είδους','en': 'Item Description'},
+        'unit': {'gr': 'Μονάδα Μέτρησης' ,'en': 'Measurement Unit'},
+        'vat': {'gr': 'Αξία ΦΠΑ' ,'en': 'Vat Amount'},
+        'net': {'gr': 'Καθαρή αξία' ,'en': 'Net Value'},
+    }
+
+    return data[key][lang]
+
 def row_to_item(row, column):
     td = row.find_all("td")
 
-    name = quopri.decodestring(td[column['Περιγραφή Είδους']].text).decode("utf-8").upper()
+    name = quopri.decodestring(td[column[translated_key('description')]].text).decode("utf-8").upper()
 
     if name not in item_counts:
         item_counts[name] = 1
     else:
         item_counts[name] += 1
 
-    if 'Μονάδα Μέτρησης' in column:
-        txt = quopri.decodestring(td[column['Μονάδα Μέτρησης']].text).decode('utf-8')
+    if translated_key('unit') in column:
+        txt = quopri.decodestring(td[column[translated_key('unit')]].text).decode('utf-8')
         measured_in = "units" if txt == "Τεμάχια" else "kilograms"
     else: #Default value
         measured_in = "units"
@@ -76,7 +89,7 @@ def row_to_item(row, column):
     return Item(
         1,
         name,
-        str((Decimal(float(td[column['Αξία ΦΠΑ']].text.replace(",", "."))) + Decimal(float(td[column['Καθαρή αξία']].text.replace(",", ".")))).quantize(Decimal("0.01"))),
+        str((Decimal(float(td[column[translated_key('vat')]].text.replace(",", "."))) + Decimal(float(td[column[translated_key('net')]].text.replace(",", ".")))).quantize(Decimal("0.01"))),
         measured_in
     )
 
@@ -105,7 +118,7 @@ item_list = list(filter(lambda x: x is not None, map(update_count, item_list)))
 
 total = tables[1].select_one("td:last-child").text.replace(",", ".")
 
-date = soup.select_one("label[for=issue-date] + span").text
+date = soup.select_one("span.doc-date").text.replace("(", "").replace(")", "")
 date = datetime.strptime(date, "%d/%m/%Y %H:%M")
 date = datetime.strftime(date, "%Y-%m-%d ::")
 

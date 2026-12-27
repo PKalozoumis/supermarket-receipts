@@ -1,0 +1,41 @@
+name: supermarket
+services:
+  mysql:
+    image: mysql:latest
+    container_name: supermarket_mysql
+    environment:
+      MYSQL_USER: ${SUPERMARKET_DB_USER}
+      MYSQL_PASSWORD: ${SUPERMARKET_DB_PASSWORD}
+      MYSQL_DATABASE: ${SUPERMARKET_DB_NAME}
+      MYSQL_ROOT_PASSWORD: ${SUPERMARKET_MYSQL_ROOT_PASSWORD}
+    networks:
+      - supermarket
+    volumes:
+      - mysql:/var/lib/mysql
+      - ./SQL:/docker-entrypoint-initdb.d:ro
+      - ./my.cnf:/root/.my.cnf
+    ports:
+      - "${SUPERMARKET_MYSQL_PORT}:3306"
+    healthcheck:
+      test: mysql --user=root --password=${SUPERMARKET_MYSQL_ROOT_PASSWORD} --execute="SHOW DATABASES;"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  mongus:
+    image: mongo:latest
+    container_name: supermarket_mongo
+    ports:
+      - "${SUPERMARKET_MONGO_PORT}:27017"
+    volumes:
+      - mongodata:/data/db
+    networks:
+      - supermarket
+
+volumes:
+  mongodata:
+  mysql:
+
+networks:
+  supermarket:
+    name: supermarket
+    driver: bridge

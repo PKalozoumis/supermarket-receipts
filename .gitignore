@@ -1,5 +1,10 @@
 __pycache__/
-data/
 temp/
 *mhtml
 node_modules
+url/
+.env
+*.bkp
+*.TMP
+.venv
+.github

@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS supermarket
 	phone VARCHAR(10) NOT NULL,
     city VARCHAR(128) NOT NULL,
     street VARCHAR(128) NOT NULL,
-    number INT NOT NULL,
+    number VARCHAR(10) NOT NULL,
     
     PRIMARY KEY(phone)
 );

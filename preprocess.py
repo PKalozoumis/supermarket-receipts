@@ -1,4 +1,3 @@
-import config
 import json
 import sys
 import pandas as pd
@@ -6,13 +5,20 @@ import re
 from decimal import Decimal, getcontext, ROUND_HALF_UP
 import os
 import shutil
-
+import dotenv
 import mysql.connector as mysql
 from mysql.connector import FieldFlag, FieldType
 from pymongo import MongoClient
 
+import warnings
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=FutureWarning)
+
+dotenv.load_dotenv()
+
 #We will use MongoDB to read the receipts
-client = MongoClient('mongodb://localhost:27017/')
+client = MongoClient(f'mongodb://{os.getenv('SUPERMARKET_MONGO_HOST')}:{os.getenv('SUPERMARKET_MONGO_PORT')}/')
 db = client['sklavenitis']
 
 #=================================================================================================
@@ -50,14 +56,14 @@ def verify_prices(df: pd.DataFrame):
         sum_of_prices -= (0 if pd.isna(data["vouchers"]) else Decimal(data["vouchers"]*6))
 
         #Subtract gift
-        gifts = data["gifts"]
+        gifts = data["gifts"] if "gifts" in data.index else None
 
         if isinstance(gifts, pd.DataFrame):
             for gift in gifts.iterrows():
                 sum_of_prices -= Decimal(gift[1]["quantity"]) * Decimal(items.loc[items["product"] == gift[1]["product"], "price"].item())
 
         #Subtract discounts
-        discounts = data["discounts"]
+        discounts = data["discounts"] if "discounts" in data.index else None
 
         if isinstance(discounts, pd.DataFrame):
             for discount in discounts.iterrows():
@@ -90,14 +96,18 @@ def verify_units(df: pd.DataFrame):
 def set_value(my_dict, key, val):
     my_dict[key] = val
 
+
+#MAIN
+#=================================================================================================
 if __name__ == "__main__":
 
     #Connect to the database
     conn = mysql.connect(
-        host = config.DB_HOST,
-        user = config.DB_USER,
-        password = config.DB_PASSWORD,
-        database = config.DB_NAME,
+        host = os.getenv('SUPERMARKET_MYSQL_HOST'),
+        port = os.getenv('SUPERMARKET_MYSQL_PORT'),
+        user = os.getenv('SUPERMARKET_DB_USER'),
+        password = os.getenv('SUPERMARKET_DB_PASSWORD'),
+        database = os.getenv('SUPERMARKET_DB_NAME'),
         charset="utf8mb4",
         use_unicode=True
     )
@@ -113,10 +123,10 @@ if __name__ == "__main__":
     default_values = None
     supermarkets = None
 
-    with open("json_data/default_values.json", "r", encoding="utf-8") as f:
+    with open("data/default_values.json", "r", encoding="utf-8") as f:
         default_values = json.load(f)
 
-    with open("json_data/supermarkets.json", "r", encoding="utf-8") as f:
+    with open("data/supermarkets.json", "r", encoding="utf-8") as f:
         supermarkets = json.load(f)
 
     '''
@@ -142,22 +152,25 @@ if __name__ == "__main__":
 
     df["purchased"] = df["purchased"].apply(lambda x: pd.DataFrame(x))
 
-    gift_mask = ~df["gifts"].isna()
-    df.loc[gift_mask, "gifts"] = df.loc[gift_mask, "gifts"].apply(lambda x: pd.DataFrame(x))
+    if "gifts" in df.columns:
+        gift_mask = ~df["gifts"].isna()
+        df.loc[gift_mask, "gifts"] = df.loc[gift_mask, "gifts"].apply(lambda x: pd.DataFrame(x))
 
-    discount_mask = ~df["discounts"].isna()
-    df.loc[discount_mask, "discounts"] = df.loc[discount_mask, "discounts"].apply(lambda x: pd.DataFrame(x))
+    if "discounts" in df.columns:
+        discount_mask = ~df["discounts"].isna()
+        df.loc[discount_mask, "discounts"] = df.loc[discount_mask, "discounts"].apply(lambda x: pd.DataFrame(x))
     
-    reg = re.compile(".*(?:SIG=|DocViewer/)([.\d\w-]*)$")
+    reg = re.compile(r".*(?:SIG=|DocViewer/)([.\d\w-]*)$")
 
-    df["qr_code"] = df["qr_code"].map(lambda x: re.search(reg, x).group(1) if x else None)
+    
+    df["qr_code"] = df["qr_code"].map(lambda x: re.search(reg, x).group(1) if x and pd.notna(x) else None)
 
     #Check data integrity
    #~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     verify_prices(df)
     verify_units(df)
 
-    df.drop(columns=["purchased", "gifts", "discounts"], inplace=True)
+    df.drop(columns=["purchased", "gifts", "discounts"], inplace=True, errors="ignore")
 
     #~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -272,16 +285,18 @@ if __name__ == "__main__":
         
     gifts_table = []
     gift_data = [{"date": item["date"], "gifts": item.get("gifts", None)} for item in json_data]
+
     gifts_df = pd.json_normalize(gift_data, record_path="gifts", meta="date")
 
-    #There is a chance these product codes were changed
-    #Consult the mapping
-    gifts_df["product"] = gifts_df["product"].apply(lambda x: x if code_mapping.get(x, None) is None else code_mapping[x])
+    if not gifts_df.empty:
+        #There is a chance these product codes were changed
+        #Consult the mapping
+        gifts_df["product"] = gifts_df["product"].apply(lambda x: x if code_mapping.get(x, None) is None else code_mapping[x])
 
-    #Reorder
-    gifts_df = gifts_df[["product", "date", "quantity"]]
-    
-    gifts_table = gifts_df.values.tolist()
+        #Reorder
+        gifts_df = gifts_df[["product", "date", "quantity"]]
+        
+        gifts_table = gifts_df.values.tolist()
 
     #Discounts
     #========================================================================================
@@ -290,14 +305,15 @@ if __name__ == "__main__":
     discount_data = [{"date": item["date"], "discounts": item.get("discounts", None)} for item in json_data]
     discount_df = pd.json_normalize(discount_data, record_path="discounts", meta="date")
 
-    #There is a chance these product codes were changed
-    #Consult the mapping
-    discount_df["product"] = discount_df["product"].apply(lambda x: x if code_mapping.get(x, None) is None else code_mapping[x])
+    if not discount_df.empty:
+        #There is a chance these product codes were changed
+        #Consult the mapping
+        discount_df["product"] = discount_df["product"].apply(lambda x: x if code_mapping.get(x, None) is None else code_mapping[x])
 
-    #Reorder
-    discount_df = discount_df[["product", "date", "amount"]]
-    
-    discount_table = discount_df.values.tolist()
+        #Reorder
+        discount_df = discount_df[["product", "date", "amount"]]
+        
+        discount_table = discount_df.values.tolist()
 
     #Create debug files
     #=========================================================================================
@@ -310,10 +326,12 @@ if __name__ == "__main__":
         return ret
 
     db.drop_collection("multiple_names")
-    db["multiple_names"].insert_many(list(map(lambda x: {"_id": x[0], "data": x[1]}, multiple_names.items())))
+    if multiple_names:
+        db["multiple_names"].insert_many(list(map(lambda x: {"_id": x[0], "data": x[1]}, multiple_names.items())))
 
     db.drop_collection("multiple_codes")
-    db["multiple_codes"].insert_many(list(map(lambda x: {"_id": x[0], "data": x[1]}, multiple_codes.items())))
+    if multiple_codes:
+        db["multiple_codes"].insert_many(list(map(lambda x: {"_id": x[0], "data": x[1]}, multiple_codes.items())))
 
     db.drop_collection("code_mapping")
     db["code_mapping"].insert_one(code_mapping)
